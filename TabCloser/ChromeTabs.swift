@@ -3,6 +3,7 @@ import Foundation
 
 struct ChromeTab: Identifiable, Hashable {
     let id: String
+    let chromeTabId: String
     let windowIndex: Int
     let tabIndex: Int
     let title: String
@@ -46,9 +47,10 @@ enum ChromeTabs {
             repeat with w in windows
                 set tabIndex to 1
                 repeat with t in tabs of w
+                    set tabId to id of t
                     set tabTitle to title of t
                     set tabURL to URL of t
-                    set output to output & windowIndex & "\(sep)" & tabIndex & "\(sep)" & tabTitle & "\(sep)" & tabURL & linefeed
+                    set output to output & windowIndex & "\(sep)" & tabIndex & "\(sep)" & tabId & "\(sep)" & tabTitle & "\(sep)" & tabURL & linefeed
                     set tabIndex to tabIndex + 1
                 end repeat
                 set windowIndex to windowIndex + 1
@@ -83,22 +85,7 @@ enum ChromeTabs {
     }
 
     static func closeTab(_ tab: ChromeTab) throws {
-        guard isChromeRunning() else {
-            throw ChromeTabsError.chromeNotRunning
-        }
-
-        let script = """
-        tell application "Google Chrome"
-            if (count of windows) >= \(tab.windowIndex) then
-                tell window \(tab.windowIndex)
-                    if (count of tabs) >= \(tab.tabIndex) then
-                        close tab \(tab.tabIndex)
-                    end if
-                end tell
-            end if
-        end tell
-        """
-        _ = try runAppleScript(script)
+        try closeTabs([tab])
     }
 
     /// Bookmarks the tab under Bookmarks Bar → "TabCloser save for later", then closes it.
@@ -110,6 +97,7 @@ enum ChromeTabs {
         let folderName = "TabCloser save for later"
         let title = escapeAppleScriptString(tab.title)
         let url = escapeAppleScriptString(tab.url)
+        let chromeTabId = escapeAppleScriptString(tab.chromeTabId)
 
         let script = """
         tell application "Google Chrome"
@@ -130,34 +118,53 @@ enum ChromeTabs {
             tell targetFolder
                 make new bookmark item with properties {title:"\(title)", URL:"\(url)"}
             end tell
-            if (count of windows) >= \(tab.windowIndex) then
-                tell window \(tab.windowIndex)
-                    if (count of tabs) >= \(tab.tabIndex) then
-                        close tab \(tab.tabIndex)
+            repeat with w in windows
+                repeat with t in tabs of w
+                    if id of t is "\(chromeTabId)" then
+                        close t
+                        return
                     end if
-                end tell
-            end if
+                end repeat
+            end repeat
         end tell
         """
         _ = try runAppleScript(script)
     }
 
-    /// Closes tabs highest-index-first so AppleScript indices stay valid.
+    /// Closes tabs by Chrome tab id so shifting indices cannot invalidate the targets.
     static func closeTabs(_ tabs: [ChromeTab]) throws {
         guard isChromeRunning() else {
             throw ChromeTabsError.chromeNotRunning
         }
+        guard !tabs.isEmpty else { return }
 
-        let ordered = tabs.sorted {
-            if $0.windowIndex != $1.windowIndex {
-                return $0.windowIndex > $1.windowIndex
-            }
-            return $0.tabIndex > $1.tabIndex
-        }
+        let uniqueIds = Array(Set(tabs.map(\.chromeTabId))).filter { !$0.isEmpty }
+        guard !uniqueIds.isEmpty else { return }
 
-        for tab in ordered {
-            try closeTab(tab)
-        }
+        let idList = uniqueIds
+            .map { "\"\(escapeAppleScriptString($0))\"" }
+            .joined(separator: ", ")
+
+        let script = """
+        tell application "Google Chrome"
+            set targetIds to { \(idList) }
+            repeat with w in windows
+                set tabsToClose to {}
+                repeat with t in tabs of w
+                    set tabId to id of t as text
+                    if targetIds contains tabId then
+                        set end of tabsToClose to t
+                    end if
+                end repeat
+                repeat with t in tabsToClose
+                    try
+                        close t
+                    end try
+                end repeat
+            end repeat
+        end tell
+        """
+        _ = try runAppleScript(script)
     }
 
     private static func escapeAppleScriptString(_ value: String) -> String {
@@ -171,20 +178,22 @@ enum ChromeTabs {
         var tabs: [ChromeTab] = []
 
         for line in lines {
-            let parts = line.split(separator: Character(fieldSeparator), maxSplits: 3, omittingEmptySubsequences: false)
-            guard parts.count == 4,
+            let parts = line.split(separator: Character(fieldSeparator), maxSplits: 4, omittingEmptySubsequences: false)
+            guard parts.count == 5,
                   let windowIndex = Int(parts[0]),
                   let tabIndex = Int(parts[1]) else {
                 continue
             }
 
-            let title = String(parts[2])
-            let url = String(parts[3])
+            let chromeTabId = String(parts[2])
+            let title = String(parts[3])
+            let url = String(parts[4])
             let domain = domain(from: url)
-            let id = "\(windowIndex)-\(tabIndex)-\(url)-\(title)"
+            let id = chromeTabId.isEmpty ? "\(windowIndex)-\(tabIndex)-\(url)-\(title)" : chromeTabId
             tabs.append(
                 ChromeTab(
                     id: id,
+                    chromeTabId: chromeTabId,
                     windowIndex: windowIndex,
                     tabIndex: tabIndex,
                     title: title.isEmpty ? url : title,

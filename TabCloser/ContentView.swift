@@ -73,8 +73,9 @@ final class TabListModel: ObservableObject {
                     self.refresh()
                 }
             } catch {
+                // Indices can race while Chrome settles; wait briefly then refresh quietly.
+                Thread.sleep(forTimeInterval: 2)
                 DispatchQueue.main.async {
-                    self.statusMessage = error.localizedDescription
                     self.refresh()
                 }
             }
